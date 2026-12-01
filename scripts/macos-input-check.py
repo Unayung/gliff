@@ -77,6 +77,14 @@ window.contentView = delegate.view; delegate.window = window
 let pixels = Data(repeating: 0, count: 1470 * 956 * 4)
 delegate.view.image = CGImage(width: 1470, height: 956, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1470 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue), provider: CGDataProvider(data: pixels as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
 precondition(delegate.view.pictureRect == delegate.view.bounds, "A matching private desktop did not fill the viewport")
+delegate.view.hovering = true; delegate.view.released = false
+observedEvents.removeAll()
+let command = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: true)!
+command.type = .flagsChanged; command.flags = .maskCommand
+let shortcut = CGEvent(keyboardEventSource: nil, virtualKey: 34, keyDown: true)!
+shortcut.flags = .maskCommand
+precondition(delegate.forward(.flagsChanged, command) && delegate.forward(.keyDown, shortcut), "the event tap did not take the keys")
+precondition(observedEvents.map { $0["keycode"] as? UInt16 } == [55, 34] && observedEvents.allSatisfy { $0["pressed"] as? Bool == true }, "a shortcut macOS claims did not reach the host")
 observedEvents.removeAll()
 let note = Notification(name: NSWindow.didEnterFullScreenNotification, object: window)
 delegate.windowDidEnterFullScreen(note)
@@ -95,7 +103,7 @@ input.handle(["type": "key", "keycode": UInt16(57), "pressed": true])
 input.handle(["type": "key", "keycode": UInt16(57), "pressed": false])
 input.handle(["type": "key", "keycode": UInt16(0), "pressed": false])
 precondition(observedNativeEvents.allSatisfy { !$0.flags.contains(.maskAlphaShift) }, "host did not turn Caps Lock off")
-print("INPUT PASS: picture boundary, Caps Lock client/host state, Shift+Esc, held-input release, private viewport fill and fullscreen/backing resize")
+print("INPUT PASS: picture boundary, Caps Lock client/host state, Shift+Esc, held-input release, tapped shortcuts, private viewport fill and fullscreen/backing resize")
 '''
     with tempfile.TemporaryDirectory(prefix="gliff-input-check-") as folder:
         swift = Path(folder, "main.swift")

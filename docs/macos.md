@@ -173,13 +173,16 @@ logical display coordinates. macOS hosts mirror physical screens and reject
 - Keyboard input is captured over the picture. Shift+Esc releases it;
   clicking the picture captures it again. Held keys and buttons are released
   when the window loses focus or disconnects.
-  Shortcuts reserved by macOS, including a custom input-source shortcut,
-  can be consumed before AppKit receives them and stay local. The native
-  viewer does not install a global keyboard event tap.
-- Fullscreen uses a native macOS Space. The system can reserve the top edge
-  for its menu bar and title bar, affecting access to a remote top bar.
-  Borderless fullscreen with camera-housing safe-area handling is not yet
-  implemented in the native viewer.
+  While the viewer window is in front, a keyboard event tap also forwards
+  shortcuts macOS would claim, such as Command-Tab, Command-Space and a
+  custom input-source shortcut. The tap needs Accessibility permission;
+  without it those shortcuts stay local. Command-Option-Esc and secure input
+  always stay with macOS.
+- Fullscreen (the green button or Control-Command-F) is a borderless window
+  below the camera housing with the menu bar and Dock hidden, not a
+  fullscreen Space, whose top-edge reveal zone would swallow pointer motion
+  over the remote's top bar. Release the keyboard with Shift+Esc before
+  pressing Control-Command-F to leave it.
 - Shared text clipboard uses lazy paste requests, chunking and a 1 MiB cap.
   Image and copied-file clipboard transfers are not yet supported on macOS.
 

@@ -525,9 +525,43 @@ final class RemoteView: NSView {
     }
 }
 
+// A fullscreen Space keeps a reveal zone across the top ~29 pt that swallows
+// pointer motion for most of a second, so the remote's own top bar is hard to
+// use. Fullscreen here is instead a borderless window over the area below the
+// camera housing, with the menu bar and Dock hidden. The green button and
+// Control-Command-F both come here.
+final class ViewerWindow: NSWindow {
+    var restore: (NSWindow.StyleMask, NSRect)?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    override func toggleFullScreen(_ sender: Any?) {
+        if let (style, frame) = restore {
+            restore = nil
+            styleMask = style; setFrame(frame, display: true)
+            NSApp.presentationOptions = []
+        } else if let screen = screen ?? NSScreen.main {
+            restore = (styleMask, frame)
+            var area = screen.frame
+            area.size.height -= screen.safeAreaInsets.top
+            NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+            styleMask = .borderless; setFrame(area, display: true)
+        }
+        makeFirstResponder(contentView)
+    }
+}
+
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let view = RemoteView()
     var window: NSWindow?
+    // macOS matches its own shortcuts (Command-Tab, Command-Space, the
+    // input-source hotkey, Mission Control) before AppKit sees the key. While
+    // this window is key, a HID event tap takes keys ahead of that and hands
+    // them to the view whenever it has the keyboard. The tap is off while
+    // another app is in front, so a busy main thread (a paste waiting on the
+    // remote) never holds up typing elsewhere. Needs Accessibility;
+    // Command-Option-Esc and secure input stay with macOS.
+    var tap: CFMachPort?
+    var capturing: Bool { window?.isKeyWindow == true && !view.released && view.hovering && view.image != nil }
     var pending: Data?
     let pendingLock = NSLock()
     var drawing = false
@@ -537,10 +571,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appMenu = NSMenu(); appItem.submenu = appMenu
         let hosting = appMenu.addItem(withTitle: "Enable Remote Control…", action: #selector(App.requestHostPermissions), keyEquivalent: "")
         hosting.target = self
+        // Targets the delegate: AppKit disables NSWindow's own fullscreen item
+        // for a borderless window, which would leave no way back.
+        let fullScreen = appMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(App.fullScreen), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.control, .command]; fullScreen.target = self
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Quit Gliff", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         NSApplication.shared.mainMenu = menu
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let w = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.title = CommandLine.arguments.dropFirst(2).first ?? "Gliff"
         w.contentView = view; w.delegate = self; w.acceptsMouseMovedEvents = true
         w.center(); w.makeKeyAndOrderFront(nil); w.makeFirstResponder(view); window = w
@@ -549,8 +587,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         keyboardLayoutChanged(nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(keyboardLayoutChanged(_:)), name: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
         resizeEvent()
+        startTap()
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in
-            guard let self = self, self.window?.isKeyWindow == true, !self.view.released, self.view.hovering, self.view.image != nil else { return e }
+            guard let self = self, self.capturing else { return e }
             self.view.key(e, e.type == .keyDown); return nil
         }
         readCommands { [weak self] kind, data in
@@ -570,6 +609,37 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
         }
+    }
+    @objc func fullScreen() { window?.toggleFullScreen(nil) }
+    func startTap() {
+        let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
+        tap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: { _, type, e, info in
+            Unmanaged<App>.fromOpaque(info!).takeUnretainedValue().tapped(type, e)
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque())
+        guard let tap = tap else {
+            diagnostic("No keyboard event tap: shortcuts macOS claims stay on this Mac until Gliff has Accessibility permission")
+            return
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: window?.isKeyWindow == true)
+    }
+    func tapped(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = tap, window?.isKeyWindow == true { CGEvent.tapEnable(tap: tap, enable: true) }
+        } else if capturing && forward(type, e) {
+            return nil
+        }
+        return Unmanaged.passUnretained(e)
+    }
+    func forward(_ type: CGEventType, _ e: CGEvent) -> Bool {
+        guard let ns = NSEvent(cgEvent: e) else { return false }
+        switch type {
+        case .keyDown: view.key(ns, true)
+        case .keyUp: view.key(ns, false)
+        case .flagsChanged: view.flagsChanged(with: ns)
+        default: return false
+        }
+        return true
     }
     @objc func requestHostPermissions() {
         _ = CGRequestScreenCaptureAccess()
@@ -596,7 +666,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidEnterFullScreen(_ note: Notification) { resizeEvent() }
     func windowDidExitFullScreen(_ note: Notification) { resizeEvent() }
     func windowDidChangeBackingProperties(_ note: Notification) { resizeEvent() }
-    func windowDidResignKey(_ note: Notification) { view.release() }
+    func windowDidBecomeKey(_ note: Notification) { if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true) } }
+    func windowDidResignKey(_ note: Notification) {
+        if let tap = tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        view.release()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ note: Notification) { DistributedNotificationCenter.default().removeObserver(self); view.release(); event(["type": "bye"]) }
 }

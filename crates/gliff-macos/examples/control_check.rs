@@ -107,7 +107,7 @@ async fn main() -> Result<()> {
                         next += 1;
                     }
                     if elapsed >= 3000 && !offered {
-                        writer.write_msg(&ClientMsg::ClipboardOffer { serial: 100, mime_types: vec![TEXT_MIME.into()], files: vec![] }).await?;
+                        writer.write_msg(&ClientMsg::ClipboardOffer { serial: 100, seen_server: None, mime_types: vec![TEXT_MIME.into()], files: vec![] }).await?;
                         offered = true;
                     }
                     if elapsed >= 10000 { break; }

@@ -61,6 +61,10 @@ impl Bridge {
         *self.text.borrow_mut() = text;
         ClipboardMsg::Offer {
             serial: self.serial.get(),
+            // Not tracked yet: the native side does not report which remote
+            // offer the pasteboard held when it copied, so offers go out as
+            // an older client's would, without crossed-offer arbitration.
+            seen_server: None,
             mime_types: mimes,
             files: vec![],
         }
@@ -92,12 +96,9 @@ impl Bridge {
                         return;
                     }
                 }
-                // A request for an offer since replaced is stale, not a failure.
-                if serial == self.serial.get() {
-                    self.transfers.refuse(id);
-                } else {
-                    self.transfers.refuse_stale(id);
-                }
+                // A refusal before any data ends the peer's paste as
+                // cancelled, so a request for a replaced offer raises nothing.
+                self.transfers.refuse(id);
             }
             None => {}
         }
